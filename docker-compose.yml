@@ -1,0 +1,100 @@
+# docker compose up -d     -> arkada başlat (ilk seferde model indirir + ısıtır, sonra app ayaklanır)
+# docker compose logs -f   -> canlı log izle
+# docker compose down      -> durdur (volume'lar kalır)
+# docker compose down -v   -> volume'ları da sil (modeller silinir!)
+#
+# Akış:
+#   ollama (LLM sunucusu)  -->  ollama-pull (modeli diske indirir, biter)
+#                          -->  ollama-warmup (modeli RAM'e yükler, biter)
+#                          -->  app (FastAPI) başlar; ilk istek bile hızlı olur
+
+services:
+  # ----- Ollama (yerel LLM sunucusu) -----
+  ollama:
+    image: ollama/ollama:latest
+    container_name: nl-aws-ollama
+    ports:
+      - "11434:11434"           # host:container; dışarıdan da erişilsin diye açtık
+    volumes:
+      - ollama_data:/root/.ollama  # model dosyaları burada yaşar; konteyner silinse de kalır
+    environment:
+      # Modeli 30 dk RAM'de tut; sürekli cold start yaşamayalım.
+      - OLLAMA_KEEP_ALIVE=30m
+    restart: unless-stopped
+    # GPU'n varsa aşağıyı aç (nvidia-container-toolkit gerekir):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # ----- 1) Model indirmeyi tetikleyen yardımcı konteyner -----
+  # İlk açılışta ~2 GB model dosyasını diske indirir, sonra biter. Volume'da kaldığı için
+  # sonraki `docker compose up`'larda saniyeler içinde geçer.
+  ollama-pull:
+    image: ollama/ollama:latest
+    container_name: nl-aws-ollama-pull
+    depends_on:
+      - ollama
+    entrypoint: >
+      /bin/sh -c "
+      sleep 3 &&
+      echo '[pull] model: ${OLLAMA_MODEL:-llama3.2:3b} indiriliyor...' &&
+      OLLAMA_HOST=http://ollama:11434 ollama pull ${OLLAMA_MODEL:-llama3.2:3b} &&
+      echo '[pull] tamam.'
+      "
+    restart: "no"
+
+  # ----- 2) Model ısıtıcı (warm-up) -----
+  # ollama-pull bittikten SONRA çalışır: `ollama run` ile modele tek bir mesaj gönderir,
+  # model RAM'e yüklenir (OLLAMA_KEEP_ALIVE=30m sayesinde kalır).
+  # Böylece app'e gelen ilk gerçek istek cold-start cezasını (12-30 sn) yemez.
+  # Not: ollama/ollama imajını yeniden kullanıyoruz çünkü curlimages/curl imajında shell yok.
+  ollama-warmup:
+    image: ollama/ollama:latest
+    container_name: nl-aws-ollama-warmup
+    depends_on:
+      ollama-pull:
+        condition: service_completed_successfully
+    restart: "no"
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: >
+      /bin/sh -c "
+      echo '[warmup] model ${OLLAMA_MODEL:-llama3.2:3b} RAMe yukleniyor...' &&
+      ollama run ${OLLAMA_MODEL:-llama3.2:3b} 'hi' > /dev/null &&
+      echo '[warmup] tamam; ilk istek artik hizli olacak.'
+      "
+
+  # ----- 3) FastAPI uygulaması -----
+  # ollama-warmup bitene kadar ayağa kalkmaz; yani UI'ya girebildiğin anda ilk soru da hızlı.
+  app:
+    build: .                    # buradaki Dockerfile ile build et
+    container_name: nl-aws-app
+    ports:
+      - "8000:8000"
+    environment:
+      # AWS credentials: host shell'den ya da .env dosyasından okunur.
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:-}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:-}
+      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
+      - AWS_REGION=${AWS_REGION:-eu-central-1}
+      - OLLAMA_HOST=http://ollama:11434    # konteynerler arası DNS: servis adı
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:3b}
+      - ALLOW_UNSAFE=${ALLOW_UNSAFE:-false}
+      - KENDRA_REGION=${KENDRA_REGION:-us-east-1}
+      - KENDRA_INDEX_ID=${KENDRA_INDEX_ID:-}
+    depends_on:
+      ollama:
+        condition: service_started
+      ollama-warmup:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    # Alternatif: ~/.aws klasörünü mount et (profile-based auth için):
+    # volumes:
+    #   - ~/.aws:/root/.aws:ro
+
+volumes:
+  ollama_data:

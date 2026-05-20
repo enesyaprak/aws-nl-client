@@ -1,0 +1,51 @@
+# ---- KRİTİK: gizli bilgiler ----
+# .env içinde AWS access key + secret var; ASLA git'e gitmemeli.
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+credentials.json
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+ENV/
+.pytest_cache/
+pytest-cache-files-*/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# ---- IDE / editor ----
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ---- Docker ----
+# docker-compose.override.yml lokale özel olabilir
+docker-compose.override.yml
+
+# ---- Build / cache ----
+build/
+dist/
+*.egg-info/
+node_modules/
+
+# ---- Eski / yardımcı dosyalar ----
+# Eski PDF rapor sürümleri ve raporu üreten script geçici
+aws-nl-client-rapor.pdf
+make_report.py
+
+# Cowork harness'a ait gizli klasör (host makinesinde olmaz ama emin olalım)
+.claude/
